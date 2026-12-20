@@ -1,11 +1,11 @@
-# 网易云桌面音乐控制 · AstrBot 插件
+# 网易云桌面音乐控制 - AstrBot 插件版
 
 在聊天里控制电脑上的 **网易云音乐 Windows 桌面客户端**。仓库根目录就是 AstrBot 插件本体，
 `cloudmusic-cli/` 是它调用的 PowerShell 命令行实现：起播、切歌、跳转、音量通过客户端注册的
 `orpheus://` 协议完成；状态查询、暂停/继续、上一首/下一首通过 Windows SMTC 媒体会话完成。
 
 > 仅支持 **Windows 原生环境**。SMTC 的 WinRT 接口需要 Windows PowerShell 5.1，
-> 而且必须能访问运行着网易云桌面客户端的那个 Windows 用户会话；
+> 必须能访问运行着网易云桌面客户端的 Windows 用户会话；
 > Linux、macOS、Docker、WSL 里都无法使用。
 
 ## 功能
@@ -24,27 +24,6 @@
 - AstrBot `>= 4.0, < 5`（在 4.30.5 上适配并测试），且 AstrBot 直接运行在 Windows 上。
 - Windows PowerShell 5.1（`powershell.exe`；**不是** `pwsh.exe` 7）。
 - 能执行 `cloudmusic-cli/main.ps1 status` 并得到 JSON。
-
-## 安装
-
-### 方式一：AstrBot WebUI
-
-在 AstrBot 插件管理里选择从仓库 / URL 安装，填写本仓库地址：
-
-```
-https://github.com/ckyf1134/NeteastCloudMusic_Desktop_Astrbot_CLI
-```
-
-仓库根目录有 `metadata.yaml`，会被安装为 `data/plugins/astrbot_plugin_cloudmusic`。
-
-### 方式二：手动 clone
-
-```powershell
-cd <AstrBot目录>\data\plugins
-git clone https://github.com/ckyf1134/NeteastCloudMusic_Desktop_Astrbot_CLI.git astrbot_plugin_cloudmusic
-```
-
-然后重启 AstrBot，或在插件管理里重载插件。`cloudmusic-cli/` 已经在仓库里，无需另外下载 CLI。
 
 ## 配置
 
