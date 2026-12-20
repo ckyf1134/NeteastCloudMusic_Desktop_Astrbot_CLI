@@ -1,0 +1,32 @@
+{
+  "admin_only": {
+    "type": "bool",
+    "description": "仅允许 AstrBot 管理员使用",
+    "default": true,
+    "hint": "开启后只有 admins_id 中的用户能控制电脑上的网易云音乐；关闭后所有能唤醒机器人的用户都可以控制，请谨慎。"
+  },
+  "cli_path": {
+    "type": "string",
+    "description": "cloudmusic-cli 的 main.ps1 路径",
+    "default": "",
+    "hint": "留空会自动使用插件目录下的 cloudmusic-cli/main.ps1（仓库已附带）；也可填写自定义 main.ps1 绝对路径，或通过环境变量 CLOUDMUSIC_CLI_PATH 指定。"
+  },
+  "wheel_script": {
+    "type": "string",
+    "description": "放歌轮搜索脚本路径（可选）",
+    "default": "",
+    "hint": "play-netease.ps1 的绝对路径，仅 search 和“按歌名播放”需要。该脚本需支持 -Query <关键词> -List，并输出形如 id=186016 的候选歌曲 ID。留空时沿用 CLI 自己的 CLOUDMUSIC_WHEEL 设置。"
+  },
+  "client_path": {
+    "type": "string",
+    "description": "网易云客户端 cloudmusic.exe 路径（可选）",
+    "default": "",
+    "hint": "仅 /music start 启动客户端时使用。留空时沿用 CLI 默认路径 C:\\Program Files\\NetEase\\CloudMusic\\cloudmusic.exe。"
+  },
+  "timeout_seconds": {
+    "type": "int",
+    "description": "单次 CLI 调用超时（秒）",
+    "default": 60,
+    "hint": "按歌名搜索并播放可能需要更久；网络较慢时可适当加大。"
+  }
+}
