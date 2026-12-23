@@ -18,6 +18,7 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 - 用 `/music`（别名 `/音乐`）一条指令控制播放：状态、播放、搜索、歌单、专辑、暂停/继续、
   上一首/下一首、进度、音量、播放模式、下一首播放、清空队列、启动客户端。
 - `/点歌 <歌名>` 快捷方式。
+- 支持大模型函数调用自然语言点歌：插件注册了 `netease_play_song` 工具，用户说“来首周杰伦的晴天”即可触发。
 - 查询当前歌曲、歌手、专辑、播放状态；客户端提供时间轴时还会显示进度。
 - 仅管理员可用（默认），避免群友随意控制你的电脑。
 - 指令执行放在后台线程，不阻塞 AstrBot 事件循环；音乐指令串行执行。
@@ -75,6 +76,27 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 > ⚠️ `play` 会**替换当前播放队列**；只想往队列加歌请用 `addnext`。
 > 执行 `orpheus://` 指令时桌面客户端窗口可能被唤到前台，这是客户端自身的行为。
 
+## 自然语言点歌（LLM 工具）
+
+1.0.1 起，插件通过 `@filter.llm_tool(name="netease_play_song")` 注册了一个函数调用工具。
+在支持工具调用（function calling）的模型 / Agent 中，直接说“来首周杰伦的晴天”“播放《稻香》”
+之类的自然语言，模型就会调用它搜索并播放。也可以在 AstrBot 的函数工具列表
+（或 astrbot_tools 桥接目录）里看到 `netease_play_song`。
+
+| 工具参数 | 类型 | 说明 |
+| --- | --- | --- |
+| `song_name` | string | 歌曲名或搜索关键词，例如“晴天”；也可以传纯数字的网易云歌曲 ID。 |
+| `artist` | string | 可选，歌手名，例如“周杰伦”。 |
+| `index` | number | 可选，选择搜索结果的第几条，从 1 开始，默认 1；用户说“第二首”等时使用。 |
+
+说明：
+
+- 模型需要开启工具调用（function calling）；AstrBot 日志出现 `Added llm tool: netease_play_song` 即表示注册成功。
+- 工具受 `admin_only` 约束，默认只有 AstrBot 管理员能通过它点歌。
+- 按歌名点歌和 `/music play <歌名>` 一样依赖 `wheel_script`；直接传数字歌曲 ID 则不需要。
+- 和 `play` 一样，工具会立即播放并替换当前播放队列。
+- `index=1` 直接复用 CLI 的 `play`（搜索第一条）；`index>1` 会先 `search` 解析候选 ID，再 `play <ID>`。
+
 ## 项目结构
 
 ```
@@ -87,6 +109,7 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 │   ├── main.ps1                # PowerShell 命令行后端（SMTC + orpheus）
 │   ├── cloudmusic.cmd          # 用 Windows PowerShell 5.1 启动的包装
 │   └── README.md               # CLI 用法
+├── logo.png                    # 插件图标
 ├── LICENSE                     # AGPL-3.0
 └── README.md
 ```
@@ -94,6 +117,7 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 ## 实现说明
 
 - 指令由 `@filter.command("music", alias={"音乐", "点歌"})` 注册，子命令在插件内解析。
+- 自然语言点歌由 `@filter.llm_tool(name="netease_play_song")` 注册，返回文本供模型总结并回复用户。
 - CLI 通过 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File main.ps1 ...` 调用，
   参数以列表方式传递，不经过 shell。
 - 兼容 CLI 的混合输出：`play <歌名>` 输出“放歌轮搜索列表 + 压缩 JSON”，`status` 输出多行缩进 JSON；
@@ -110,7 +134,7 @@ cd astrbot_plugin_cloudmusic
 python -m unittest discover -s tests -v
 ```
 
-默认执行 26 个离线单元测试。额外执行一次只读的真实 CLI `status` 集成测试
+默认执行 34 个离线单元测试（另有 1 个真实 CLI 集成测试默认跳过）。额外执行一次只读的真实 CLI `status` 集成测试
 （不会播放/暂停或修改当前歌曲）：
 
 ```powershell
@@ -125,14 +149,22 @@ python -m unittest discover -s tests -v
 
 - **提示“还没有配置 cloudmusic CLI 的路径”或“找不到 cloudmusic CLI 脚本”**：
   确认 `cloudmusic-cli/main.ps1` 在插件目录内，或在 WebUI 插件配置里填写 `cli_path` 绝对路径。
-- **提示“这个指令仅 AstrBot 管理员可用”**：把你的账号加到 AstrBot 的 `admins_id`，
+- **提示“这个功能仅 AstrBot 管理员可用”**：把你的账号加到 AstrBot 的 `admins_id`，
   或在插件配置里把 `admin_only` 设为 `false`（群聊里请谨慎）。
+- **自然语言点歌没有触发工具**：确认插件已更新到 1.0.1 并重载 / 重启，模型和当前 Agent 已开启工具调用，
+  且 `netease_play_song` 在函数工具列表中处于启用状态。按歌名点歌还需要可用的 `wheel_script`。
 - **提示找不到放歌轮的搜索脚本**：配置 `wheel_script`；不配置也不影响按 ID 播放和控制。
 - **提示“只能在 Windows 上运行”**：AstrBot 当前不在 Windows 原生环境中；请把 AstrBot 跑在
   登录了网易云客户端的那台 Windows 上。
 - **某些客户端版本没有进度**：SMTC 不提供时间轴时，`status` 只显示歌曲信息和播放状态，属正常现象。
 - **修改了 CLI 文件但未生效**：插件每次调用都执行你指定的 `main.ps1`，不需要重启；
   如果移动了 CLI，记得同步调整 `cli_path`。
+
+## 更新日志
+
+- **1.0.1**：新增 `@filter.llm_tool` 入口 `netease_play_song`，支持自然语言点歌
+  （歌名 / 歌手 / 候选序号 / 纯数字歌曲 ID），并补充对应单元测试。
+- **1.0.0**：初始版本，`/music` 指令集与随仓库附带的 `cloudmusic-cli`。
 
 ## 许可
 

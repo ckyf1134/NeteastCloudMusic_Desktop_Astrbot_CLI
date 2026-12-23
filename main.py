@@ -262,6 +262,22 @@ def _shorten(text: str, limit: int = 900) -> str:
     return text[:limit] + "…"
 
 
+_SEARCH_ID_RE = re.compile(r"\bid\s*=\s*(\d+)\s*$")
+
+
+def _extract_search_candidates(text: str) -> list[tuple[str, str]]:
+    """从放歌轮搜索输出中提取 (歌曲ID, 展示文本) 列表。"""
+    candidates: list[tuple[str, str]] = []
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        match = _SEARCH_ID_RE.search(line)
+        if not match:
+            continue
+        label = line[: match.start()].strip()
+        candidates.append((match.group(1), label))
+    return candidates
+
+
 class CloudMusicPlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig):
         super().__init__(context)
@@ -408,6 +424,30 @@ class CloudMusicPlugin(Star):
         async with self._lock:
             return await asyncio.to_thread(self._run_cli_sync, args, timeout)
 
+    async def _play_target(self, target: str) -> str:
+        result = await self._run_cli(["play", target])
+        return self._format_orpheus(result, "play", target)
+
+    @staticmethod
+    def _build_song_query(song_name: str = "", artist: str = "") -> str:
+        song = " ".join(str(song_name or "").split())
+        singer = " ".join(str(artist or "").split())
+        song = song.strip("\"'“”‘’《》「」『』").strip()
+        singer = singer.strip("\"'“”‘’《》「」『』").strip()
+        if singer and song:
+            if singer.casefold() in song.casefold():
+                return song
+            return f"{song} {singer}"
+        return song or singer
+
+    def _permission_error(self, event: AstrMessageEvent) -> str | None:
+        if self._cfg_bool("admin_only", True) and not event.is_admin():
+            return (
+                "⛔ 这个功能仅 AstrBot 管理员可用。"
+                "（可在插件配置里把 admin_only 设为 false 开放给其他人。）"
+            )
+        return None
+
     # --------------------------------------------------------------- formatting
     def _with_hint(self, message: str) -> str:
         if any(
@@ -516,12 +556,9 @@ class CloudMusicPlugin(Star):
 
     @staticmethod
     def _find_search_hit(stdout: str, song_id: Any) -> str | None:
-        pattern = re.compile(rf"\bid\s*=\s*{re.escape(str(song_id))}\s*$")
-        for line in reversed(stdout.splitlines()):
-            text = line.strip()
-            if not pattern.search(text):
-                continue
-            return re.sub(r"\s*\bid\s*=\s*\d+\s*$", "", text).strip()
+        for candidate_id, label in reversed(_extract_search_candidates(stdout)):
+            if candidate_id == str(song_id):
+                return label
         return None
 
     def _format_orpheus(
@@ -615,11 +652,9 @@ class CloudMusicPlugin(Star):
         if subcommand not in _ALL_SUBCOMMANDS:
             return f"❓ 未知子命令「{subcommand}」。\n\n{HELP_TEXT}"
 
-        if self._cfg_bool("admin_only", True) and not event.is_admin():
-            return (
-                "⛔ 这个指令仅 AstrBot 管理员可用。"
-                "（可在插件配置里把 admin_only 设为 false 开放给其他人。）"
-            )
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
 
         if subcommand == "status":
             if argument:
@@ -650,8 +685,7 @@ class CloudMusicPlugin(Star):
             target = " ".join(argument.split())
             if not target:
                 return "⚠️ 用法：/music play <歌曲ID|歌名>，或 /点歌 <歌名>"
-            result = await self._run_cli(["play", target])
-            return self._format_orpheus(result, "play", target)
+            return await self._play_target(target)
 
         if subcommand in ("playlist", "album"):
             name = "歌单" if subcommand == "playlist" else "专辑"
@@ -719,3 +753,68 @@ class CloudMusicPlugin(Star):
             logger.exception("[CloudMusic] 处理指令时发生未预期错误")
             reply = f"❌ 插件内部错误：{type(exc).__name__}: {exc}"
         yield event.plain_result(reply)
+
+    # ----------------------------------------------------------- LLM function tool
+    @filter.llm_tool(name="netease_play_song")
+    async def play_song_tool(
+        self,
+        event: AstrMessageEvent,
+        song_name: str = "",
+        artist: str = "",
+        index: int = 1,
+    ) -> str:
+        """点歌：用网易云音乐桌面客户端播放用户想听的歌曲。
+
+        当用户用自然语言明确表达想听、播放、放一首、来首、点歌等请求时调用。
+        不要用于询问当前播放状态、歌词或歌曲信息。本工具会立即播放歌曲，
+        并替换当前播放队列。调用成功后请用简短自然的语言告诉用户正在播放什么；
+        失败时如实告知错误原因。
+
+        Args:
+            song_name(string): 歌曲名或搜索关键词，例如“晴天”；也可以传纯数字的网易云歌曲 ID。不知道歌名时可留空并填写 artist。
+            artist(string): 歌手名（可选），例如“周杰伦”。
+            index(int): 选择搜索结果的第几条，从 1 开始，默认 1。用户指定“第二首”等时使用。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+
+        query = self._build_song_query(song_name, artist)
+        if not query:
+            return "点歌失败：缺少歌曲名或歌手名。"
+
+        try:
+            choice = int(index)
+        except (TypeError, ValueError):
+            return "点歌失败：index 必须是大于等于 1 的整数。"
+        if choice < 1:
+            return "点歌失败：index 必须是大于等于 1 的整数。"
+
+        try:
+            if choice == 1:
+                return await self._play_target(query)
+
+            search_result = await self._run_cli(["search", query])
+            candidates = _extract_search_candidates(search_result.stdout)
+            if not candidates:
+                formatted = self._format_search(search_result, query)
+                return f"点歌失败：没有找到可播放的搜索结果。\n{formatted}"
+            if choice > len(candidates):
+                return (
+                    f"点歌失败：搜索「{query}」只得到 {len(candidates)} 条候选，"
+                    f"没有第 {choice} 条。\n{self._format_search(search_result, query)}"
+                )
+
+            song_id, label = candidates[choice - 1]
+            result = await self._run_cli(["play", song_id])
+            data = result.data
+            if not isinstance(data, dict) or not data.get("ok"):
+                return self._format_orpheus(result, "play", song_id)
+            if label:
+                return f"🎵 已点播：{label}"
+            return self._format_orpheus(result, "play", song_id)
+        except CloudMusicError as exc:
+            return f"点歌失败：{exc}"
+        except Exception as exc:  # noqa: BLE001 - 工具错误返回给模型，避免整轮执行失败
+            logger.exception("[CloudMusic] LLM 点歌工具执行失败")
+            return f"点歌失败：插件内部错误（{type(exc).__name__}: {exc}）"

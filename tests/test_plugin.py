@@ -147,6 +147,28 @@ class HelperTests(unittest.TestCase):
         )
         self.assertIsNone(m.CloudMusicPlugin._find_search_hit(stdout, 123))
 
+    def test_extract_search_candidates(self):
+        stdout = (
+            "[1] 晴天  -  周杰伦  (4:29)  id=186016\n"
+            "[2] 江南  -  林俊杰  (4:27)  id=108914\n"
+            "[3] 没有 ID 的噪声行\n"
+        )
+        self.assertEqual(
+            m._extract_search_candidates(stdout),
+            [
+                ("186016", "[1] 晴天  -  周杰伦  (4:29)"),
+                ("108914", "[2] 江南  -  林俊杰  (4:27)"),
+            ],
+        )
+
+    def test_build_song_query(self):
+        build = m.CloudMusicPlugin._build_song_query
+        self.assertEqual(build("《晴天》", "周杰伦"), "晴天 周杰伦")
+        self.assertEqual(build("周杰伦 晴天", "周杰伦"), "周杰伦 晴天")
+        self.assertEqual(build("", "周杰伦"), "周杰伦")
+        self.assertEqual(build("  晴天  ", ""), "晴天")
+        self.assertEqual(build("", ""), "")
+
 
 class FormattingTests(unittest.TestCase):
     def format_status(self, data):
@@ -335,6 +357,128 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         plugin = make_plugin({"cli_path": r"C:\definitely-missing-cloudmusic-cli\main.ps1"})
         results, _ = await run_handler(plugin, "music status")
         self.assertIn("找不到 cloudmusic CLI 脚本", results[0])
+
+
+class LlmToolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tool_registered_in_tool_manager(self):
+        from astrbot.core.provider.register import llm_tools
+
+        tool = llm_tools.get_func("netease_play_song")
+        self.assertIsNotNone(tool)
+        self.assertIsNotNone(tool.handler)
+        props = tool.parameters["properties"]
+        self.assertEqual(set(props), {"song_name", "artist", "index"})
+        self.assertEqual(props["song_name"]["type"], "string")
+        self.assertEqual(props["artist"]["type"], "string")
+        self.assertEqual(props["index"]["type"], "number")
+        self.assertIn("点歌", tool.description)
+        self.assertIn("替换当前播放队列", tool.description)
+
+    async def test_tool_plays_song_by_name_and_artist(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(
+                0,
+                "[1] 晴天  -  周杰伦  (4:29)  id=186016\n"
+                '{"ok":true,"sent":{"type":"song","id":186016,"cmd":"play"}}',
+                "",
+                {"ok": True, "sent": {"type": "song", "id": 186016, "cmd": "play"}},
+            )
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.play_song_tool(
+            FakeEvent("来首周杰伦的晴天"), song_name="《晴天》", artist="周杰伦"
+        )
+        self.assertEqual(calls, [["play", "晴天 周杰伦"]])
+        self.assertIn("已点播", result)
+        self.assertIn("周杰伦", result)
+
+    async def test_tool_accepts_numeric_song_id(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(
+                0, "", "", {"ok": True, "sent": {"type": "song", "id": 186016, "cmd": "play"}}
+            )
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.play_song_tool(FakeEvent("点歌"), song_name="186016")
+        self.assertEqual(calls, [["play", "186016"]])
+        self.assertIn("歌曲 ID 186016", result)
+
+    async def test_tool_index_selects_search_candidate(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            if args[0] == "search":
+                return m.CliResult(
+                    0,
+                    "[1] 晴天  -  翻唱  (4:00)  id=111\n"
+                    "[2] 晴天  -  周杰伦  (4:29)  id=186016\n",
+                    "",
+                    None,
+                )
+            return m.CliResult(
+                0, "", "", {"ok": True, "sent": {"type": "song", "id": "186016", "cmd": "play"}}
+            )
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.play_song_tool(
+            FakeEvent("要第二首"), song_name="晴天", artist="周杰伦", index=2
+        )
+        self.assertEqual(
+            calls,
+            [["search", "晴天 周杰伦"], ["play", "186016"]],
+        )
+        self.assertIn("已点播", result)
+        self.assertIn("[2] 晴天  -  周杰伦  (4:29)", result)
+
+    async def test_tool_rejects_out_of_range_index(self):
+        plugin = make_plugin()
+
+        async def fake_run_cli(args):
+            return m.CliResult(
+                0, "[1] 晴天  -  周杰伦  (4:29)  id=186016\n", "", None
+            )
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.play_song_tool(
+            FakeEvent("要第三首"), song_name="晴天", index=3
+        )
+        self.assertIn("只得到 1 条候选", result)
+        self.assertIn("没有第 3 条", result)
+
+    async def test_tool_respects_admin_only_and_validates_args(self):
+        plugin = make_plugin({"admin_only": True})
+        denied = await plugin.play_song_tool(
+            FakeEvent("点歌", admin=False), song_name="晴天"
+        )
+        self.assertIn("仅 AstrBot 管理员", denied)
+
+        plugin = make_plugin()
+        self.assertIn("缺少歌曲名或歌手名", await plugin.play_song_tool(FakeEvent("点歌")))
+        self.assertIn(
+            "index 必须是大于等于 1 的整数",
+            await plugin.play_song_tool(FakeEvent("点歌"), song_name="晴天", index=0),
+        )
+
+    async def test_tool_contains_cli_errors(self):
+        plugin = make_plugin()
+
+        async def fake_run_cli(args):
+            raise m.CloudMusicError("测试用 CLI 失败")
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.play_song_tool(FakeEvent("点歌"), song_name="晴天")
+        self.assertIn("点歌失败", result)
+        self.assertIn("测试用 CLI 失败", result)
 
 
 @unittest.skipUnless(
