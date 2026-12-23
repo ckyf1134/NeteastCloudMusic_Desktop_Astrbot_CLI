@@ -341,6 +341,15 @@ class CloudMusicPlugin(Star):
         wheel = self._cfg_str("wheel_script")
         if wheel:
             env["CLOUDMUSIC_WHEEL"] = str(self._expand_path(wheel).resolve())
+        elif not env.get("CLOUDMUSIC_WHEEL", "").strip():
+            # 留空时自动使用随插件内置的搜索脚本，不依赖任何外部放歌轮或本机绝对路径。
+            bundled_search = (
+                Path(__file__).resolve().parent
+                / "cloudmusic-cli"
+                / "search-netease.ps1"
+            )
+            if bundled_search.is_file():
+                env["CLOUDMUSIC_WHEEL"] = str(bundled_search)
 
         client = self._cfg_str("client_path")
         if client:
@@ -452,11 +461,17 @@ class CloudMusicPlugin(Star):
     def _with_hint(self, message: str) -> str:
         if any(
             text in message
-            for text in ("放歌轮", "CLOUDMUSIC_WHEEL", "play-netease")
+            for text in (
+                "放歌轮",
+                "搜索脚本",
+                "CLOUDMUSIC_WHEEL",
+                "play-netease",
+                "search-netease",
+            )
         ):
             message += (
-                "\n提示：请检查 AstrBot 插件配置里的 wheel_script"
-                "（放歌轮 play-netease.ps1 的绝对路径）。"
+                "\n提示：1.0.2 起插件已内置搜索脚本，wheel_script 留空即可；"
+                "如果手动填写了 wheel_script，请检查路径是否正确。"
             )
         if "找不到客户端" in message:
             message += (

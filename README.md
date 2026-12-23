@@ -18,6 +18,7 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 - 用 `/music`（别名 `/音乐`）一条指令控制播放：状态、播放、搜索、歌单、专辑、暂停/继续、
   上一首/下一首、进度、音量、播放模式、下一首播放、清空队列、启动客户端。
 - `/点歌 <歌名>` 快捷方式。
+- 自带 PowerShell 搜索脚本 `cloudmusic-cli/search-netease.ps1`，按歌名点歌无需额外的放歌轮或本机绝对路径。
 - 支持大模型函数调用自然语言点歌：插件注册了 `netease_play_song` 工具，用户说“来首周杰伦的晴天”即可触发。
 - 查询当前歌曲、歌手、专辑、播放状态；客户端提供时间轴时还会显示进度。
 - 仅管理员可用（默认），避免群友随意控制你的电脑。
@@ -38,14 +39,14 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 | 配置项 | 默认 | 说明 |
 | --- | --- | --- |
 | `admin_only` | `true` | 仅 AstrBot 管理员（`admins_id` 里的账号）可用；群聊里建议保持开启。 |
-| `cli_path` | 空 | 可留空：自动使用插件目录下的 `cloudmusic-cli/main.ps1`（仓库已附带）。也可填自定义 `main.ps1` 的绝对路径，或用环境变量 `CLOUDMUSIC_CLI_PATH` 指定。 |
-| `wheel_script` | 空 | 可选，放歌轮搜索脚本（如 `play-netease.ps1`）的绝对路径。仅 `search` 和按歌名播放需要。脚本须支持 `-Query <关键词> -List`，并输出形如 `id=186016` 的候选歌曲 ID 行。插件会把它作为 `CLOUDMUSIC_WHEEL` 环境变量传给 CLI。仓库未附带旧放歌轮脚本，但你可以把自己的 `play-netease.ps1` 放到 `cloudmusic-cli/` 下（CLI 默认会在同目录查找），或在插件配置里指定路径。 |
+| `cli_path` | 空 | **一般留空**：自动使用插件内置的 `cloudmusic-cli/main.ps1`，无需配置绝对路径。仅当你要换用自定义 CLI 时才填写 `main.ps1` 的绝对路径，或用环境变量 `CLOUDMUSIC_CLI_PATH` 指定。 |
+| `wheel_script` | 空 | **一般留空**：自动使用插件内置的 `cloudmusic-cli/search-netease.ps1`，无需外部放歌轮。仅当你想换用自己的搜索脚本时才填写绝对路径；脚本须支持 `-Query <关键词> -List`，并输出形如 `id=186016` 的候选歌曲 ID 行。也可用环境变量 `CLOUDMUSIC_WHEEL` 指定。**旧版遗留的失效路径请清空。** |
 | `client_path` | 空 | 可选，`cloudmusic.exe` 的路径，仅 `/music start` 使用；作为 `CLOUDMUSIC_EXE` 传给 CLI。留空时 CLI 使用 `C:\Program Files\NetEase\CloudMusic\cloudmusic.exe`。 |
 | `timeout_seconds` | `60` | 单次 CLI 调用超时（秒）。网络较慢或按歌名搜索时可加大。 |
 
 > `/music play <歌曲ID>`、`/music playlist <歌单ID>`、`/music album <专辑ID>` 以及所有传输控制
-> **不依赖** `wheel_script`。只有 `/music search`、`/music play <歌名>` 和 `/点歌 <歌名>` 需要它。
-> 旧放歌轮的公开搜索接口排序不一定理想，稳妥用法是先 `/music search <关键词>` 看候选 ID，
+> 不依赖搜索脚本。`/music search`、`/music play <歌名>`、`/点歌 <歌名>` 默认使用插件自带的
+> `search-netease.ps1`，开箱可用。网易云公开搜索接口的排序不一定理想，稳妥用法是先 `/music search <关键词>` 看候选 ID，
 > 再 `/music play <ID>`。
 
 ## 聊天指令
@@ -56,7 +57,7 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 | --- | --- |
 | `/music status` | 当前歌曲、歌手、专辑、播放状态、进度（客户端提供时间轴时）。 |
 | `/music play <歌曲ID>` | 播放指定歌曲（`orpheus://`）。 |
-| `/music play <歌名>` | 用放歌轮搜索第一条的 ID 播放。 |
+| `/music play <歌名>` | 用内置搜索脚本取第一条的 ID 播放。 |
 | `/music search <关键词>` | 搜索并列出候选歌曲和 ID。 |
 | `/music playlist <歌单ID>` | 播放歌单。 |
 | `/music album <专辑ID>` | 播放专辑。 |
@@ -93,7 +94,7 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 
 - 模型需要开启工具调用（function calling）；AstrBot 日志出现 `Added llm tool: netease_play_song` 即表示注册成功。
 - 工具受 `admin_only` 约束，默认只有 AstrBot 管理员能通过它点歌。
-- 按歌名点歌和 `/music play <歌名>` 一样依赖 `wheel_script`；直接传数字歌曲 ID 则不需要。
+- 按歌名点歌和 `/music play <歌名>` 一样会使用内置搜索脚本，无需配置 `wheel_script`；直接传数字歌曲 ID 则不需要搜索。
 - 和 `play` 一样，工具会立即播放并替换当前播放队列。
 - `index=1` 直接复用 CLI 的 `play`（搜索第一条）；`index>1` 会先 `search` 解析候选 ID，再 `play <ID>`。
 
@@ -107,6 +108,7 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 ├── tests/test_plugin.py        # 单元测试 + 可选只读集成测试
 ├── cloudmusic-cli/
 │   ├── main.ps1                # PowerShell 命令行后端（SMTC + orpheus）
+│   ├── search-netease.ps1      # 内置的歌曲搜索脚本
 │   ├── cloudmusic.cmd          # 用 Windows PowerShell 5.1 启动的包装
 │   └── README.md               # CLI 用法
 ├── logo.png                    # 插件图标
@@ -118,9 +120,11 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 
 - 指令由 `@filter.command("music", alias={"音乐", "点歌"})` 注册，子命令在插件内解析。
 - 自然语言点歌由 `@filter.llm_tool(name="netease_play_song")` 注册，返回文本供模型总结并回复用户。
+- `wheel_script` 留空时，插件自动把内置 `cloudmusic-cli/search-netease.ps1` 通过
+  `CLOUDMUSIC_WHEEL` 传给 CLI；即使使用了旧版外部 CLI，也不会再去找外部放歌轮的绝对路径。
 - CLI 通过 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File main.ps1 ...` 调用，
   参数以列表方式传递，不经过 shell。
-- 兼容 CLI 的混合输出：`play <歌名>` 输出“放歌轮搜索列表 + 压缩 JSON”，`status` 输出多行缩进 JSON；
+- 兼容 CLI 的混合输出：`play <歌名>` 输出“搜索列表 + 压缩 JSON”，`status` 输出多行缩进 JSON；
   插件会提取 JSON 并整理成可读回复（UTF-8 失败时回退 GB18030 解码）。
 - 歌单/专辑/歌曲 ID 校验为纯数字，音量、进度等参数也先校验；搜索词仅作为单个参数传给 PowerShell。
 - 同一插件实例用 `asyncio.Lock` 串行执行指令；每个 CLI 调用在 `asyncio.to_thread` 中运行。
@@ -134,7 +138,7 @@ cd astrbot_plugin_cloudmusic
 python -m unittest discover -s tests -v
 ```
 
-默认执行 34 个离线单元测试（另有 1 个真实 CLI 集成测试默认跳过）。额外执行一次只读的真实 CLI `status` 集成测试
+默认执行 38 个离线单元测试（另有 1 个真实 CLI 集成测试默认跳过）。额外执行一次只读的真实 CLI `status` 集成测试
 （不会播放/暂停或修改当前歌曲）：
 
 ```powershell
@@ -143,7 +147,7 @@ python -m unittest discover -s tests -v
 ```
 
 集成测试默认使用仓库里的 `cloudmusic-cli/main.ps1`；可用 `CLOUDMUSIC_TEST_CLI` 覆盖 CLI 路径，
-用 `CLOUDMUSIC_TEST_WHEEL` 指定测试用放歌轮脚本。
+用 `CLOUDMUSIC_TEST_WHEEL` 指定测试用自定义搜索脚本（可选）。
 
 ## 常见问题
 
@@ -151,9 +155,11 @@ python -m unittest discover -s tests -v
   确认 `cloudmusic-cli/main.ps1` 在插件目录内，或在 WebUI 插件配置里填写 `cli_path` 绝对路径。
 - **提示“这个功能仅 AstrBot 管理员可用”**：把你的账号加到 AstrBot 的 `admins_id`，
   或在插件配置里把 `admin_only` 设为 `false`（群聊里请谨慎）。
-- **自然语言点歌没有触发工具**：确认插件已更新到 1.0.1 并重载 / 重启，模型和当前 Agent 已开启工具调用，
-  且 `netease_play_song` 在函数工具列表中处于启用状态。按歌名点歌还需要可用的 `wheel_script`。
-- **提示找不到放歌轮的搜索脚本**：配置 `wheel_script`；不配置也不影响按 ID 播放和控制。
+- **自然语言点歌没有触发工具**：确认插件已更新到 1.0.2 并重载 / 重启，模型和当前 Agent 已开启工具调用，
+  且 `netease_play_song` 在函数工具列表中处于启用状态。
+- **提示找不到搜索脚本，或报 `C:\Users\myslevon\...\play-netease.ps1` 之类的旧路径**：
+  1.0.2 起把 `wheel_script` 留空即可使用内置 `search-netease.ps1`；同时建议把 `cli_path` 也清空，
+  让插件使用内置 CLI。旧版遗留的 `wheel_script` / `cli_path` 失效绝对路径请在插件配置里删掉。
 - **提示“只能在 Windows 上运行”**：AstrBot 当前不在 Windows 原生环境中；请把 AstrBot 跑在
   登录了网易云客户端的那台 Windows 上。
 - **某些客户端版本没有进度**：SMTC 不提供时间轴时，`status` 只显示歌曲信息和播放状态，属正常现象。
@@ -162,6 +168,9 @@ python -m unittest discover -s tests -v
 
 ## 更新日志
 
+- **1.0.2**：内置 `cloudmusic-cli/search-netease.ps1` 搜索脚本并设为 CLI 与插件的默认搜索实现，
+  不再依赖外部放歌轮或任何本机绝对路径；`wheel_script` 留空时自动使用内置脚本。
+  修复按歌名点歌 / `search` 报 `play-netease.ps1` 路径不存在的问题。
 - **1.0.1**：新增 `@filter.llm_tool` 入口 `netease_play_song`，支持自然语言点歌
   （歌名 / 歌手 / 候选序号 / 纯数字歌曲 ID），并补充对应单元测试。
 - **1.0.0**：初始版本，`/music` 指令集与随仓库附带的 `cloudmusic-cli`。

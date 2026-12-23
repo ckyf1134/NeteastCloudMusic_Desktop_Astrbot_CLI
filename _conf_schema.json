@@ -9,13 +9,13 @@
     "type": "string",
     "description": "cloudmusic-cli 的 main.ps1 路径",
     "default": "",
-    "hint": "留空会自动使用插件目录下的 cloudmusic-cli/main.ps1（仓库已附带）；也可填写自定义 main.ps1 绝对路径，或通过环境变量 CLOUDMUSIC_CLI_PATH 指定。"
+    "hint": "一般留空：自动使用插件内置的 cloudmusic-cli/main.ps1，无需配置绝对路径。仅当你要换用自定义 CLI 时才填写 main.ps1 的绝对路径；也可用环境变量 CLOUDMUSIC_CLI_PATH 指定。"
   },
   "wheel_script": {
     "type": "string",
-    "description": "放歌轮搜索脚本路径（可选）",
+    "description": "自定义搜索脚本路径（可选，一般留空）",
     "default": "",
-    "hint": "play-netease.ps1 的绝对路径，仅 search 和“按歌名播放”需要。该脚本需支持 -Query <关键词> -List，并输出形如 id=186016 的候选歌曲 ID。留空时沿用 CLI 自己的 CLOUDMUSIC_WHEEL 设置。"
+    "hint": "一般留空：自动使用插件内置的 cloudmusic-cli/search-netease.ps1，无需外部放歌轮或绝对路径。仅当你想用自己的搜索脚本时才填绝对路径（需支持 -Query <关键词> -List 并输出形如 id=186016 的行）；也可用环境变量 CLOUDMUSIC_WHEEL 指定。旧版遗留的失效路径请清空。"
   },
   "client_path": {
     "type": "string",

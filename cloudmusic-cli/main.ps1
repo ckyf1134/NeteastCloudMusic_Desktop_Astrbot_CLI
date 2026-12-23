@@ -12,7 +12,7 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 $script:AsTaskGeneric = $null
 $script:Manager = $null
 $script:SmtcReady = $false
-$script:WheelScript = if ($env:CLOUDMUSIC_WHEEL) { $env:CLOUDMUSIC_WHEEL } else { Join-Path $PSScriptRoot 'play-netease.ps1' }
+$script:WheelScript = if ($env:CLOUDMUSIC_WHEEL) { $env:CLOUDMUSIC_WHEEL } else { Join-Path $PSScriptRoot 'search-netease.ps1' }
 
 Add-Type -TypeDefinition @'
 using System;
@@ -165,7 +165,7 @@ function Invoke-WheelSearch {
         throw '请给搜索词，例如: cloudmusic search 林俊杰 江南'
     }
     if (-not (Test-Path -LiteralPath $script:WheelScript)) {
-        throw "找不到放歌轮的搜索脚本: $($script:WheelScript)"
+        throw "找不到搜索脚本: $($script:WheelScript)"
     }
     & $script:WheelScript -Query $Terms -List
 }
@@ -197,7 +197,7 @@ function Invoke-Main {
                 Send-Orpheus ([ordered]@{ type = 'song'; id = $arg; cmd = 'play' })
             } else {
                 if (-not (Test-Path -LiteralPath $script:WheelScript)) {
-                    throw "找不到放歌轮的搜索脚本: $($script:WheelScript)"
+                    throw "找不到搜索脚本: $($script:WheelScript)"
                 }
                 $hits = @(& $script:WheelScript -Query $rest -List 6>&1 | ForEach-Object { "$_" })
                 $hits | ForEach-Object { Write-Output $_ }
@@ -262,7 +262,7 @@ function Show-Usage {
 @'
   cloudmusic status                     播放状态
   cloudmusic start                      启动
-  cloudmusic search <关键词>            用我们的放歌轮子搜歌（列出编号和歌曲ID）
+  cloudmusic search <关键词>            搜索歌曲（列出编号和歌曲ID）
   cloudmusic play <歌曲ID|歌名>         用桌面端播放：数字ID，或按歌名搜第一条
   cloudmusic playlist <歌单ID>          用桌面端播放歌单
   cloudmusic album <专辑ID>             用桌面端播放专辑

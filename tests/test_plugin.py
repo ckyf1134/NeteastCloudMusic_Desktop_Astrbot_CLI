@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 PLUGIN_DIR = Path(__file__).resolve().parent.parent
 MAIN_PATH = PLUGIN_DIR / "main.py"
@@ -357,6 +358,35 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         plugin = make_plugin({"cli_path": r"C:\definitely-missing-cloudmusic-cli\main.ps1"})
         results, _ = await run_handler(plugin, "music status")
         self.assertIn("找不到 cloudmusic CLI 脚本", results[0])
+
+    async def test_bundled_search_script_is_used_by_default(self):
+        plugin = make_plugin({"wheel_script": ""})
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CLOUDMUSIC_WHEEL", None)
+            env = plugin._build_environment()
+
+        expected = (PLUGIN_DIR / "cloudmusic-cli" / "search-netease.ps1").resolve()
+        self.assertTrue(expected.is_file())
+        self.assertEqual(Path(env["CLOUDMUSIC_WHEEL"]), expected)
+
+    async def test_explicit_wheel_script_overrides_bundled_search(self):
+        custom = r"C:\custom\my-search.ps1"
+        plugin = make_plugin({"wheel_script": custom})
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CLOUDMUSIC_WHEEL", None)
+            env = plugin._build_environment()
+        self.assertEqual(Path(env["CLOUDMUSIC_WHEEL"]), Path(custom).resolve())
+
+    async def test_cloudmusic_wheel_env_is_respected(self):
+        plugin = make_plugin({"wheel_script": ""})
+        with patch.dict(os.environ, {"CLOUDMUSIC_WHEEL": r"C:\env\wheel.ps1"}):
+            env = plugin._build_environment()
+        self.assertEqual(env["CLOUDMUSIC_WHEEL"], r"C:\env\wheel.ps1")
+
+    async def test_cli_has_no_external_user_path_fallback(self):
+        cli = (PLUGIN_DIR / "cloudmusic-cli" / "main.ps1").read_text(encoding="utf-8-sig")
+        self.assertIn("search-netease.ps1", cli)
+        self.assertNotIn("myslevon", cli)
 
 
 class LlmToolTests(unittest.IsolatedAsyncioTestCase):

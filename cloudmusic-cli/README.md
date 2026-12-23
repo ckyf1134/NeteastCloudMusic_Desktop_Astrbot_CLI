@@ -51,8 +51,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\main.ps1 status
 | --- | --- |
 | `status` | 当前歌曲、歌手、专辑、播放状态、进度（SMTC 提供时间轴时）。 |
 | `start` | 启动 `cloudmusic.exe`（已在运行时不会重复启动）。 |
-| `play <歌曲ID\|歌名>` | 按数字 ID 播放单曲；非数字时用放歌轮搜第一条。**会替换当前播放队列。** |
-| `search <关键词>` | 用放歌轮搜索，列出候选编号、歌曲名和数字 ID。 |
+| `play <歌曲ID\|歌名>` | 按数字 ID 播放单曲；非数字时用内置搜索脚本取第一条。**会替换当前播放队列。** |
+| `search <关键词>` | 用内置搜索脚本搜索，列出候选编号、歌曲名和数字 ID。 |
 | `playlist <歌单ID>` | 播放歌单。 |
 | `album <专辑ID>` | 播放专辑。 |
 | `pause` / `resume` / `toggle` | 暂停 / 继续 / 切换播放暂停。 |
@@ -65,14 +65,14 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\main.ps1 status
 
 歌曲 ID 就是 `https://music.163.com/#/song?id=...` 链接里的数字；歌单/专辑同理。
 
-## 按歌名搜索：放歌轮脚本
+## 按歌名搜索：内置搜索脚本
 
-`orpheus://` 的 `play` 只接受已知 ID，不能搜索。`play <歌名>` 和 `search` 会调用一个外部的
-PowerShell 放歌轮脚本来搜索候选 ID：
+`orpheus://` 的 `play` 只接受已知 ID，不能搜索。`play <歌名>` 和 `search` 会调用
+本目录自带的 `search-netease.ps1` 来搜索候选 ID：
 
-- 脚本路径由环境变量 `CLOUDMUSIC_WHEEL` 指定；未设置时默认使用本目录下的 `play-netease.ps1`
-  （把轮子脚本放到 `cloudmusic-cli/play-netease.ps1` 即可自动发现）。
-- 脚本需支持 `-Query <关键词> -List` 参数（`-List` 表示只列结果不播放）。
+- 未设置 `CLOUDMUSIC_WHEEL` 时，默认使用本目录下的 `search-netease.ps1`，无需任何配置。
+- 想换用自己的搜索脚本时，用环境变量 `CLOUDMUSIC_WHEEL` 指向它（脚本需支持
+  `-Query <关键词> -List` 参数）。
 - 输出每行一个候选，行尾带 `id=<纯数字>`，例如：
 
   ```
@@ -81,25 +81,29 @@ PowerShell 放歌轮脚本来搜索候选 ID：
 
   取第一条 `id=` 作为歌曲 ID。
 
-旧放歌轮脚本放在本目录之外，本仓库未附带。没有可用轮子脚本时，按 ID 播放和其他控制命令仍然正常，
-只是 `search` 和按歌名 `play` 会报错。
+内置搜索脚本已随仓库提供，开箱即可按歌名搜索和点歌。AstrBot 插件在 `wheel_script` 留空时，
+也会自动把此内置脚本通过 `CLOUDMUSIC_WHEEL` 传给 CLI。
 
 ```powershell
-$env:CLOUDMUSIC_WHEEL = 'D:\Tools\play-netease.ps1'
 .\cloudmusic.cmd search 周杰伦 晴天
+
+# 可选：改用自定义搜索脚本
+$env:CLOUDMUSIC_WHEEL = 'D:\Tools\play-netease.ps1'
+.\cloudmusic.cmd search 林俊杰 江南
 ```
 
-> 旧轮子调用的公开搜索接口排序不一定理想，例如搜“周杰伦 晴天”第一条可能不是原唱。
+> 公开搜索接口的排序不一定理想，例如搜“周杰伦 晴天”第一条可能不是原唱。
 > 稳妥用法是先 `search` 查候选 ID，再用 `play <ID>`。
 
 ## 其他环境变量
 
 | 变量 | 用途 |
 | --- | --- |
-| `CLOUDMUSIC_WHEEL` | 放歌轮搜索脚本路径，`search` / 按歌名 `play` 使用。 |
+| `CLOUDMUSIC_WHEEL` | 自定义搜索脚本路径（可选）；不设置时使用内置 `search-netease.ps1`。 |
 | `CLOUDMUSIC_EXE` | `start` 使用的 `cloudmusic.exe` 路径；默认 `C:\Program Files\NetEase\CloudMusic\cloudmusic.exe`。 |
 
-AstrBot 插件会在配置里提供 `wheel_script`、`client_path`，分别对应这两个环境变量。
+AstrBot 插件会在配置里提供 `wheel_script`、`client_path`，分别对应这两个环境变量；
+`wheel_script` 留空时插件会自动使用内置搜索脚本。
 
 ## 注意事项
 
