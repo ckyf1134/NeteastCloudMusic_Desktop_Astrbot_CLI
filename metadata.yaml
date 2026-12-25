@@ -1,9 +1,9 @@
 name: astrbot_plugin_cloudmusic
 display_name: 网易云桌面音乐控制
-desc: 通过 Windows SMTC 与 orpheus 协议控制电脑端网易云音乐：聊天指令与自然语言点歌、搜索、暂停、切歌、音量和播放模式。
+desc: 通过 Windows SMTC 与 orpheus 协议控制电脑端网易云音乐：/music 指令与 LLM 工具，支持自然语言点歌、搜索、播放控制、进度、音量、播放模式、歌单专辑与队列管理。
 short_desc: 在聊天里控制电脑端网易云音乐
 author: ckyf
-version: "1.0.2"
+version: "1.0.3"
 repo: https://github.com/ckyf1134/NeteastCloudMusic_Desktop_Astrbot_CLI
 astrbot_version: ">=4.0.0,<5"
 tags:

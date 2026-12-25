@@ -229,6 +229,17 @@ class FormattingTests(unittest.TestCase):
         )
         self.assertIn("没有发现", plugin._format_transport(error, "pause"))
 
+    def test_start_format_variants(self):
+        plugin = make_plugin()
+        started = m.CliResult(0, "", "", {"ok": True, "started": True})
+        running = m.CliResult(0, "", "", {"ok": True, "started": False})
+        missing = m.CliResult(
+            1, "", "", {"ok": False, "error": "找不到客户端: C:\\missing\\cloudmusic.exe"}
+        )
+        self.assertIn("已启动", plugin._format_start(started))
+        self.assertIn("已经在运行", plugin._format_start(running))
+        self.assertIn("client_path", plugin._format_start(missing))
+
     def test_orpheus_play_by_name_shows_hit(self):
         plugin = make_plugin()
         stdout = (
@@ -349,6 +360,21 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(called["args"], ["mode", "random"])
         self.assertIn("随机播放", results[0])
 
+    async def test_volume_command_still_uses_shared_set_volume_path(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(
+                0, "", "", {"ok": True, "sent": {"cmd": "volume", "value": 60.5}}
+            )
+
+        plugin._run_cli = fake_run_cli
+        results, _ = await run_handler(plugin, "music volume 60.5")
+        self.assertEqual(calls, [["volume", "60.5"]])
+        self.assertIn("60.5%", results[0])
+
     async def test_bundled_cli_is_auto_detected(self):
         plugin = make_plugin({"cli_path": ""})
         expected = (PLUGIN_DIR / "cloudmusic-cli" / "main.ps1").resolve()
@@ -388,6 +414,58 @@ class HandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("search-netease.ps1", cli)
         self.assertNotIn("myslevon", cli)
 
+    async def test_all_music_commands_route_after_refactor(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            command = args[0]
+            if command == "status":
+                return m.CliResult(
+                    0,
+                    "",
+                    "",
+                    {
+                        "ok": True,
+                        "title": "晴天",
+                        "artist": "周杰伦",
+                        "status": "Playing",
+                        "timeline": False,
+                    },
+                )
+            if command in ("pause", "resume", "toggle", "next", "prev"):
+                return m.CliResult(0, "", "", {"ok": True, "action": command})
+            if command == "start":
+                return m.CliResult(0, "", "", {"ok": True, "started": True})
+            if command == "search":
+                return m.CliResult(0, "[1] 晴天 - 周杰伦 (4:29) id=186016\n", "", None)
+            return m.CliResult(0, "", "", {"ok": True, "sent": {"cmd": command}})
+
+        plugin._run_cli = fake_run_cli
+        cases = {
+            "music status": ["status"],
+            "music pause": ["pause"],
+            "music resume": ["resume"],
+            "music toggle": ["toggle"],
+            "music next": ["next"],
+            "music prev": ["prev"],
+            "music start": ["start"],
+            "music search 周杰伦 晴天": ["search", "周杰伦 晴天"],
+            "music playlist 123456": ["playlist", "123456"],
+            "music album 654321": ["album", "654321"],
+            "music seek +10": ["seek", "+10"],
+            "music mode random": ["mode", "random"],
+            "music addnext 186016 108914": ["addnext", "186016", "108914"],
+            "music clear": ["clear"],
+            "music volume 60.5": ["volume", "60.5"],
+        }
+        for text, expected_args in cases.items():
+            calls.clear()
+            results, _ = await run_handler(plugin, text)
+            self.assertEqual(calls, [expected_args], msg=text)
+            self.assertTrue(results and "❌" not in results[0], msg=text)
+
 
 class LlmToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_tool_registered_in_tool_manager(self):
@@ -403,6 +481,42 @@ class LlmToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(props["index"]["type"], "number")
         self.assertIn("点歌", tool.description)
         self.assertIn("替换当前播放队列", tool.description)
+
+    async def test_all_music_capabilities_exposed_as_llm_tools(self):
+        from astrbot.core.provider.register import llm_tools
+
+        names = {
+            item["function"]["name"]
+            for item in llm_tools.get_func_desc_openai_style()
+        }
+        expected = {
+            "netease_play_song",
+            "netease_search_songs",
+            "netease_get_status",
+            "netease_control_playback",
+            "netease_seek",
+            "netease_set_volume",
+            "netease_set_play_mode",
+            "netease_play_playlist",
+            "netease_play_album",
+            "netease_add_to_queue",
+            "netease_clear_queue",
+            "netease_start_client",
+            "netease_music_help",
+        }
+        self.assertTrue(expected.issubset(names), expected - names)
+        add_tool = llm_tools.get_func("netease_add_to_queue")
+        song_ids_schema = add_tool.parameters["properties"]["song_ids"]
+        self.assertEqual(song_ids_schema["type"], "array")
+        self.assertEqual(song_ids_schema["items"]["type"], "string")
+        clear_schema = llm_tools.get_func("netease_clear_queue").parameters["properties"]
+        self.assertEqual(set(clear_schema), {"confirm"})
+        self.assertEqual(clear_schema["confirm"]["type"], "boolean")
+        self.assertEqual(
+            llm_tools.get_func("netease_control_playback")
+            .parameters["properties"]["action"]["type"],
+            "string",
+        )
 
     async def test_tool_plays_song_by_name_and_artist(self):
         plugin = make_plugin()
@@ -485,6 +599,35 @@ class LlmToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("只得到 1 条候选", result)
         self.assertIn("没有第 3 条", result)
 
+    async def test_tool_rejects_non_integer_index(self):
+        plugin = make_plugin()
+
+        async def fake_run_cli(args):
+            raise AssertionError(f"CLI should not be called: {args}")
+
+        plugin._run_cli = fake_run_cli
+        for bad_index in (1.5, True, None, "abc", float("inf"), 0, -1):
+            result = await plugin.play_song_tool(
+                FakeEvent("点歌"), song_name="晴天", index=bad_index
+            )
+            self.assertIn("index 必须是大于等于 1 的整数", result, msg=repr(bad_index))
+
+    async def test_tool_reports_search_cli_failure_for_later_index(self):
+        plugin = make_plugin()
+
+        async def fake_run_cli(args):
+            return m.CliResult(
+                1, "search failed: network down\n", "", None
+            )
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.play_song_tool(
+            FakeEvent("要第二首"), song_name="晴天", index=2
+        )
+        self.assertIn("点歌失败", result)
+        self.assertIn("search failed", result)
+        self.assertNotIn("没有找到可播放的搜索结果", result)
+
     async def test_tool_respects_admin_only_and_validates_args(self):
         plugin = make_plugin({"admin_only": True})
         denied = await plugin.play_song_tool(
@@ -509,6 +652,387 @@ class LlmToolTests(unittest.IsolatedAsyncioTestCase):
         result = await plugin.play_song_tool(FakeEvent("点歌"), song_name="晴天")
         self.assertIn("点歌失败", result)
         self.assertIn("测试用 CLI 失败", result)
+
+    async def test_volume_tool_registered_in_tool_manager(self):
+        from astrbot.core.provider.register import llm_tools
+
+        tool = llm_tools.get_func("netease_set_volume")
+        self.assertIsNotNone(tool)
+        self.assertIsNotNone(tool.handler)
+        props = tool.parameters["properties"]
+        self.assertEqual(set(props), {"volume"})
+        self.assertEqual(props["volume"]["type"], "number")
+        self.assertIn("音量", tool.description)
+        self.assertIn("0 到 100", tool.description)
+
+    async def test_volume_tool_sets_volume(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(
+                0, "", "", {"ok": True, "sent": {"cmd": "volume", "value": 60}}
+            )
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.set_volume_tool(
+            FakeEvent("把音量调到 60"), volume=60
+        )
+        self.assertEqual(calls, [["volume", "60"]])
+        self.assertIn("60%", result)
+
+    async def test_volume_tool_accepts_percent_string_and_decimal(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(
+                0, "", "", {"ok": True, "sent": {"cmd": "volume", "value": 35}}
+            )
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.set_volume_tool(
+            FakeEvent("音量调到 35%"), volume="35%"
+        )
+        self.assertEqual(calls, [["volume", "35"]])
+        self.assertIn("35%", result)
+
+        await plugin.set_volume_tool(FakeEvent("音量 42.5"), volume=42.5)
+        self.assertEqual(calls[-1], ["volume", "42.5"])
+
+    async def test_volume_tool_validates_range_and_admin_only(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(0, "", "", {"ok": True, "sent": {"cmd": "volume"}})
+
+        plugin._run_cli = fake_run_cli
+        for bad_value in (None, "abc", 101, -1):
+            result = await plugin.set_volume_tool(
+                FakeEvent("调音量"), volume=bad_value
+            )
+            self.assertIn("设置音量失败", result, msg=repr(bad_value))
+        self.assertEqual(calls, [])
+
+        protected = make_plugin({"admin_only": True})
+        denied = await protected.set_volume_tool(
+            FakeEvent("调音量", admin=False), volume=50
+        )
+        self.assertIn("仅 AstrBot 管理员", denied)
+
+    async def test_volume_tool_contains_cli_errors(self):
+        plugin = make_plugin()
+
+        async def fake_run_cli(args):
+            raise m.CloudMusicError("测试用音量失败")
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.set_volume_tool(FakeEvent("调音量"), volume=50)
+        self.assertIn("设置音量失败", result)
+        self.assertIn("测试用音量失败", result)
+
+    async def test_status_tool(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(
+                0,
+                "",
+                "",
+                {
+                    "ok": True,
+                    "title": "晴天",
+                    "artist": "周杰伦",
+                    "status": "Playing",
+                    "timeline": False,
+                },
+            )
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.get_status_tool(FakeEvent("现在放什么歌"))
+        self.assertEqual(calls, [["status"]])
+        self.assertIn("《晴天》", result)
+        self.assertIn("播放中", result)
+
+    async def test_search_tool(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(
+                0, "[1] 晴天 - 周杰伦 (4:29) id=186016\n", "", None
+            )
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.search_songs_tool(
+            FakeEvent("帮我找歌"), keyword=" 周杰伦   晴天 "
+        )
+        self.assertEqual(calls, [["search", "周杰伦 晴天"]])
+        self.assertIn("[1]", result)
+        self.assertIn("id=186016", result)
+
+        calls.clear()
+        result = await plugin.search_songs_tool(FakeEvent("找歌"), keyword="")
+        self.assertEqual(calls, [])
+        self.assertIn("用法", result)
+
+    async def test_play_playlist_and_album_tools(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(0, "", "", {"ok": True, "sent": {"cmd": args[0]}})
+
+        plugin._run_cli = fake_run_cli
+        playlist_result = await plugin.play_playlist_tool(
+            FakeEvent("放歌单"), playlist_id="123456"
+        )
+        self.assertEqual(calls[-1], ["playlist", "123456"])
+        self.assertIn("123456", playlist_result)
+
+        album_result = await plugin.play_album_tool(
+            FakeEvent("放专辑"), album_id=654321
+        )
+        self.assertEqual(calls[-1], ["album", "654321"])
+        self.assertIn("654321", album_result)
+
+        calls.clear()
+        invalid = await plugin.play_playlist_tool(
+            FakeEvent("放歌单"), playlist_id="not-a-number"
+        )
+        self.assertIn("纯数字", invalid)
+        self.assertEqual(calls, [])
+
+    async def test_control_playback_tool_actions(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(0, "", "", {"ok": True, "action": args[0]})
+
+        plugin._run_cli = fake_run_cli
+        cases = [
+            ("pause", "pause"),
+            ("resume", "resume"),
+            ("toggle", "toggle"),
+            ("next", "next"),
+            ("prev", "prev"),
+            ("暂停", "pause"),
+            ("下一首", "next"),
+            ("继续播放", "resume"),
+            ("切换播放/暂停", "toggle"),
+            ("切换播放暂停", "toggle"),
+        ]
+        for raw_action, expected_action in cases:
+            calls.clear()
+            result = await plugin.control_playback_tool(
+                FakeEvent("控制音乐"), action=raw_action
+            )
+            self.assertEqual(calls, [[expected_action]], msg=raw_action)
+            self.assertNotIn("失败", result, msg=raw_action)
+
+        calls.clear()
+        invalid = await plugin.control_playback_tool(
+            FakeEvent("控制音乐"), action="play"
+        )
+        self.assertIn("控制播放失败", invalid)
+        self.assertEqual(calls, [])
+
+    async def test_seek_tool(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(0, "", "", {"ok": True, "sent": {"cmd": "seek"}})
+
+        plugin._run_cli = fake_run_cli
+        for value, expected in [("30", "30"), ("+10", "+10"), ("-10", "-10"), (30.5, "30.5")]:
+            result = await plugin.seek_tool(FakeEvent("跳转"), seconds=value)
+            self.assertEqual(calls[-1], ["seek", expected], msg=repr(value))
+            self.assertNotIn("失败", result, msg=repr(value))
+
+        calls.clear()
+        invalid = await plugin.seek_tool(FakeEvent("跳转"), seconds="abc")
+        self.assertIn("用法", invalid)
+        self.assertEqual(calls, [])
+
+    async def test_set_play_mode_tool(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(
+                0, "", "", {"ok": True, "sent": {"cmd": "mode", "value": args[1]}}
+            )
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.set_play_mode_tool(
+            FakeEvent("随机播放"), mode="random"
+        )
+        self.assertEqual(calls[-1], ["mode", "random"])
+        self.assertIn("随机播放", result)
+
+        result = await plugin.set_play_mode_tool(FakeEvent("单曲循环"), mode="单曲循环")
+        self.assertEqual(calls[-1], ["mode", "single"])
+        self.assertIn("单曲循环", result)
+
+        calls.clear()
+        invalid = await plugin.set_play_mode_tool(FakeEvent("乱说"), mode="shuffle")
+        self.assertIn("用法", invalid)
+        self.assertEqual(calls, [])
+
+    async def test_add_to_queue_tool(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            return m.CliResult(
+                0,
+                "",
+                "",
+                {
+                    "ok": True,
+                    "sent": {
+                        "cmd": "playingList",
+                        "type": "addToNext",
+                        "value": args[1:],
+                    },
+                },
+            )
+
+        plugin._run_cli = fake_run_cli
+        result = await plugin.add_to_queue_tool(
+            FakeEvent("下一首播放"), song_ids=["186016", "108914"]
+        )
+        self.assertEqual(calls[-1], ["addnext", "186016", "108914"])
+        self.assertIn("186016", result)
+        self.assertIn("108914", result)
+
+        await plugin.add_to_queue_tool(FakeEvent("下一首播放"), song_ids="186016, 108914")
+        self.assertEqual(calls[-1], ["addnext", "186016", "108914"])
+
+        await plugin.add_to_queue_tool(FakeEvent("下一首播放"), song_ids=186016)
+        self.assertEqual(calls[-1], ["addnext", "186016"])
+
+        calls.clear()
+        for invalid_ids in (["abc"], 10**400, [10**400], 1e308):
+            invalid = await plugin.add_to_queue_tool(
+                FakeEvent("下一首播放"), song_ids=invalid_ids
+            )
+            self.assertIn("失败", invalid, msg=repr(invalid_ids)[:80])
+            self.assertEqual(calls, [], msg=repr(invalid_ids)[:80])
+
+    async def test_clear_queue_start_client_and_help_tools(self):
+        plugin = make_plugin()
+        calls = []
+
+        async def fake_run_cli(args):
+            calls.append(args)
+            if args[0] == "clear":
+                return m.CliResult(0, "", "", {"ok": True, "sent": {"cmd": "clear"}})
+            if args[0] == "start":
+                return m.CliResult(0, "", "", {"ok": True, "started": True})
+            raise AssertionError(args)
+
+        plugin._run_cli = fake_run_cli
+        for confirm in (False, None, "false", "0", "no"):
+            pending = await plugin.clear_queue_tool(
+                FakeEvent("清空队列"), confirm=confirm
+            )
+            self.assertIn("尚未清空播放队列", pending, msg=repr(confirm))
+            self.assertEqual(calls, [], msg=repr(confirm))
+
+        for confirm in (True, "true", "1", "yes", "是", "确认"):
+            calls.clear()
+            clear_result = await plugin.clear_queue_tool(
+                FakeEvent("确认清空队列"), confirm=confirm
+            )
+            self.assertEqual(calls, [["clear"]], msg=repr(confirm))
+            self.assertIn("已发送清空播放队列指令", clear_result)
+
+        start_result = await plugin.start_client_tool(FakeEvent("打开网易云"))
+        self.assertEqual(calls[-1], ["start"])
+        self.assertIn("已启动", start_result)
+
+        before = list(calls)
+        help_result = await plugin.music_help_tool(FakeEvent("音乐插件怎么用"))
+        self.assertEqual(help_result, m.HELP_TEXT)
+        self.assertEqual(calls, before)
+
+    async def test_new_tools_respect_admin_only(self):
+        plugin = make_plugin({"admin_only": True})
+
+        async def forbidden_run_cli(args):
+            raise AssertionError(f"CLI should not be called: {args}")
+
+        plugin._run_cli = forbidden_run_cli
+        event = FakeEvent("调音乐", admin=False)
+        cases = [
+            lambda: plugin.get_status_tool(event),
+            lambda: plugin.search_songs_tool(event, keyword="晴天"),
+            lambda: plugin.play_playlist_tool(event, playlist_id="123"),
+            lambda: plugin.play_album_tool(event, album_id="123"),
+            lambda: plugin.control_playback_tool(event, action="pause"),
+            lambda: plugin.seek_tool(event, seconds="30"),
+            lambda: plugin.set_play_mode_tool(event, mode="random"),
+            lambda: plugin.add_to_queue_tool(event, song_ids=["186016"]),
+            lambda: plugin.clear_queue_tool(event),
+            lambda: plugin.clear_queue_tool(event, confirm=True),
+            lambda: plugin.start_client_tool(event),
+            lambda: plugin.play_song_tool(event, song_name="晴天"),
+            lambda: plugin.set_volume_tool(event, volume=50),
+        ]
+        for index, call in enumerate(cases):
+            result = await call()
+            self.assertIn("仅 AstrBot 管理员", result, msg=f"case {index}")
+
+        help_result = await plugin.music_help_tool(event)
+        self.assertEqual(help_result, m.HELP_TEXT)
+
+    async def test_new_tools_contain_cli_errors(self):
+        def build_cases(plugin, event):
+            return [
+                lambda: plugin.get_status_tool(event),
+                lambda: plugin.search_songs_tool(event, keyword="晴天"),
+                lambda: plugin.play_playlist_tool(event, playlist_id="123"),
+                lambda: plugin.play_album_tool(event, album_id="123"),
+                lambda: plugin.control_playback_tool(event, action="pause"),
+                lambda: plugin.seek_tool(event, seconds="30"),
+                lambda: plugin.set_play_mode_tool(event, mode="random"),
+                lambda: plugin.add_to_queue_tool(event, song_ids=["186016"]),
+                lambda: plugin.clear_queue_tool(event, confirm=True),
+                lambda: plugin.start_client_tool(event),
+                lambda: plugin.play_song_tool(event, song_name="晴天"),
+                lambda: plugin.set_volume_tool(event, volume=50),
+            ]
+
+        for error in (m.CloudMusicError("CLI boom"), RuntimeError("runtime boom")):
+            plugin = make_plugin()
+
+            async def fake_run_cli(args, error=error):
+                raise error
+
+            plugin._run_cli = fake_run_cli
+            event = FakeEvent("触发音乐工具")
+            for index, call in enumerate(build_cases(plugin, event)):
+                result = await call()
+                self.assertIn("失败", result, msg=f"{type(error).__name__} case {index}")
+                if isinstance(error, m.CloudMusicError):
+                    self.assertIn("CLI boom", result)
+                else:
+                    self.assertIn("RuntimeError: runtime boom", result)
 
 
 @unittest.skipUnless(

@@ -19,7 +19,7 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
   上一首/下一首、进度、音量、播放模式、下一首播放、清空队列、启动客户端。
 - `/点歌 <歌名>` 快捷方式。
 - 自带 PowerShell 搜索脚本 `cloudmusic-cli/search-netease.ps1`，按歌名点歌无需额外的放歌轮或本机绝对路径。
-- 支持大模型函数调用自然语言点歌：插件注册了 `netease_play_song` 工具，用户说“来首周杰伦的晴天”即可触发。
+- 支持大模型函数调用（LLM 工具）自然语言控制：点歌、搜索、查询状态、暂停/继续/切歌、跳转进度、音量、播放模式、歌单/专辑、下一首播放、清空队列、启动客户端，共 13 个 `netease_*` 工具。
 - 查询当前歌曲、歌手、专辑、播放状态；客户端提供时间轴时还会显示进度。
 - 仅管理员可用（默认），避免群友随意控制你的电脑。
 - 指令执行放在后台线程，不阻塞 AstrBot 事件循环；音乐指令串行执行。
@@ -77,26 +77,37 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 > ⚠️ `play` 会**替换当前播放队列**；只想往队列加歌请用 `addnext`。
 > 执行 `orpheus://` 指令时桌面客户端窗口可能被唤到前台，这是客户端自身的行为。
 
-## 自然语言点歌（LLM 工具）
+## 自然语言控制（LLM 工具）
 
-1.0.1 起，插件通过 `@filter.llm_tool(name="netease_play_song")` 注册了一个函数调用工具。
-在支持工具调用（function calling）的模型 / Agent 中，直接说“来首周杰伦的晴天”“播放《稻香》”
-之类的自然语言，模型就会调用它搜索并播放。也可以在 AstrBot 的函数工具列表
-（或 astrbot_tools 桥接目录）里看到 `netease_play_song`。
+1.0.1 起点歌有 `netease_play_song` 工具；1.0.3 起 `/music` 的每一项能力都有对应的 LLM 工具。
+在支持工具调用（function calling）的模型 / Agent 中，直接说“来首周杰伦的晴天”“把音量调到 50%”
+“下一首”“跳到 1 分 30 秒”之类的自然语言，模型就会调用相应工具。
+在 AstrBot 的函数工具列表（或 astrbot_tools 桥接目录）里可以看到全部 `netease_*` 工具：
 
-| 工具参数 | 类型 | 说明 |
+| 工具 | 作用 | 参数 |
 | --- | --- | --- |
-| `song_name` | string | 歌曲名或搜索关键词，例如“晴天”；也可以传纯数字的网易云歌曲 ID。 |
-| `artist` | string | 可选，歌手名，例如“周杰伦”。 |
-| `index` | number | 可选，选择搜索结果的第几条，从 1 开始，默认 1；用户说“第二首”等时使用。 |
+| `netease_play_song` | 点歌并立即播放（会替换当前播放队列） | `song_name` string：歌名/关键词/数字 ID；`artist` string 可选：歌手；`index` number 可选：候选序号，默认 1 |
+| `netease_search_songs` | 搜索候选歌曲，只返回编号、歌名、歌手和 ID，不播放 | `keyword` string |
+| `netease_get_status` | 查询当前歌曲、歌手、专辑、播放状态、进度 | 无 |
+| `netease_control_playback` | 暂停 / 继续播放 / 切换播放暂停 / 下一首 / 上一首 | `action`：`pause`、`resume`、`toggle`、`next`、`prev` |
+| `netease_seek` | 跳转播放进度 | `seconds`：绝对秒数如 `"90"`；相对秒数如 `"+10"`（快进）、`"-10"`（后退） |
+| `netease_set_volume` | 设置桌面客户端应用内音量（0-100） | `volume` number |
+| `netease_set_play_mode` | 切换播放模式 | `mode`：`cycle`（列表循环）、`single`（单曲循环）、`random`（随机播放）、`order`（顺序播放） |
+| `netease_play_playlist` | 播放歌单（会替换当前播放队列） | `playlist_id` string：纯数字歌单 ID |
+| `netease_play_album` | 播放专辑（会替换当前播放队列） | `album_id` string：纯数字专辑 ID |
+| `netease_add_to_queue` | 添加到“下一首播放”（不会立即切歌） | `song_ids` array[string]：一个或多个纯数字歌曲 ID |
+| `netease_clear_queue` | 清空当前播放队列（破坏性操作，默认只返回确认提示） | `confirm` boolean 可选，默认 false：只有 `confirm=true` 才会执行；模型应先向用户确认再传 true |
+| `netease_start_client` | 启动网易云音乐 Windows 桌面客户端 | 无 |
+| `netease_music_help` | 返回插件支持的完整操作说明 | 无 |
 
 说明：
 
-- 模型需要开启工具调用（function calling）；AstrBot 日志出现 `Added llm tool: netease_play_song` 即表示注册成功。
-- 工具受 `admin_only` 约束，默认只有 AstrBot 管理员能通过它点歌。
+- 模型需要开启工具调用（function calling）；AstrBot 日志出现 `Added llm tool: <工具名>` 即表示注册成功。
+- 除只返回静态说明的 `netease_music_help` 外，所有工具都受 `admin_only` 约束（默认只有 AstrBot 管理员能用）。
 - 按歌名点歌和 `/music play <歌名>` 一样会使用内置搜索脚本，无需配置 `wheel_script`；直接传数字歌曲 ID 则不需要搜索。
-- 和 `play` 一样，工具会立即播放并替换当前播放队列。
-- `index=1` 直接复用 CLI 的 `play`（搜索第一条）；`index>1` 会先 `search` 解析候选 ID，再 `play <ID>`。
+- `netease_play_song`、`netease_play_playlist`、`netease_play_album` 会替换当前播放队列。`netease_clear_queue` 会清空播放队列，代码层只有在 `confirm=true` 时才执行，默认调用只返回确认提示、不执行；工具说明要求模型先把提示转告用户、得到明确同意后再传 `confirm=true`（这是对模型的约束，代码层不会核对此前是否真的确认过）。
+- `/music` 命令和 LLM 工具共用底层 CLI 调用与核心校验 helper：`netease_control_playback` 对应 `pause/resume/toggle/next/prev`，`netease_set_volume` 对应 `volume` 等；LLM 工具额外容忍一些自然输入（如 `"50%"`、`"186016、108914"` 歌曲 ID 字符串）。
+- 点歌工具中 `index=1` 直接复用 CLI 的 `play`（搜索第一条）；`index>1` 会先 `search` 解析候选 ID，再 `play <ID>`。
 
 ## 项目结构
 
@@ -119,7 +130,7 @@ ncm-cli官方项目版权过少，让agent控制网易云音乐需要前台Compu
 ## 实现说明
 
 - 指令由 `@filter.command("music", alias={"音乐", "点歌"})` 注册，子命令在插件内解析。
-- 自然语言点歌由 `@filter.llm_tool(name="netease_play_song")` 注册，返回文本供模型总结并回复用户。
+- `/music` 的全部能力通过 13 个 `@filter.llm_tool` 工具暴露，和命令入口共用 `_get_status`、`_transport`、`_search_songs`、`_play_collection`、`_seek`、`_set_play_mode`、`_add_next`、`_clear_queue`、`_start_client`、`_set_volume` 等内部 helper，返回文本供模型总结并回复用户。
 - `wheel_script` 留空时，插件自动把内置 `cloudmusic-cli/search-netease.ps1` 通过
   `CLOUDMUSIC_WHEEL` 传给 CLI；即使使用了旧版外部 CLI，也不会再去找外部放歌轮的绝对路径。
 - CLI 通过 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File main.ps1 ...` 调用，
@@ -138,7 +149,7 @@ cd astrbot_plugin_cloudmusic
 python -m unittest discover -s tests -v
 ```
 
-默认执行 38 个离线单元测试（另有 1 个真实 CLI 集成测试默认跳过）。额外执行一次只读的真实 CLI `status` 集成测试
+默认执行 59 个离线单元测试（另有 1 个真实 CLI 集成测试默认跳过）。额外执行一次只读的真实 CLI `status` 集成测试
 （不会播放/暂停或修改当前歌曲）：
 
 ```powershell
@@ -155,8 +166,7 @@ python -m unittest discover -s tests -v
   确认 `cloudmusic-cli/main.ps1` 在插件目录内，或在 WebUI 插件配置里填写 `cli_path` 绝对路径。
 - **提示“这个功能仅 AstrBot 管理员可用”**：把你的账号加到 AstrBot 的 `admins_id`，
   或在插件配置里把 `admin_only` 设为 `false`（群聊里请谨慎）。
-- **自然语言点歌没有触发工具**：确认插件已更新到 1.0.2 并重载 / 重启，模型和当前 Agent 已开启工具调用，
-  且 `netease_play_song` 在函数工具列表中处于启用状态。
+- **自然语言不能调音量 / 暂停 / 切歌，但 `/music` 可以**：1.0.2 及以前只有 `netease_play_song` 一个 LLM 工具，没有音量等控制入口。请更新到 1.0.3 并重载 / 重启，确认模型和当前 Agent 已开启工具调用，并检查 `netease_set_volume`、`netease_control_playback` 等工具在函数工具列表中处于启用状态；如果是 antigravity_acp 的 astrbot_tools 桥接，刷新工具列表后需要重新打开对应 ACP 会话或重启。
 - **提示找不到搜索脚本，或报 `C:\Users\myslevon\...\play-netease.ps1` 之类的旧路径**：
   1.0.2 起把 `wheel_script` 留空即可使用内置 `search-netease.ps1`；同时建议把 `cli_path` 也清空，
   让插件使用内置 CLI。旧版遗留的 `wheel_script` / `cli_path` 失效绝对路径请在插件配置里删掉。
@@ -168,6 +178,12 @@ python -m unittest discover -s tests -v
 
 ## 更新日志
 
+- **1.0.3**：补齐自然语言控制能力。新增 `netease_set_volume` 修复 LLM 无法调音量；把 `/music` 的
+  其余能力全部映射为 LLM 工具：`netease_get_status`、`netease_search_songs`、`netease_control_playback`、
+  `netease_seek`、`netease_set_play_mode`、`netease_play_playlist`、`netease_play_album`、
+  `netease_add_to_queue`、`netease_clear_queue`、`netease_start_client`、`netease_music_help`（共 13 个工具）。
+  命令与工具共用同一套 action helpers；`netease_clear_queue` 增加 `confirm` 门（默认调用只返回确认提示），
+  收紧 `index`/歌曲 ID 校验，并补充覆盖所有工具与 `/music` 全部子命令的回归测试。
 - **1.0.2**：内置 `cloudmusic-cli/search-netease.ps1` 搜索脚本并设为 CLI 与插件的默认搜索实现，
   不再依赖外部放歌轮或任何本机绝对路径；`wheel_script` 留空时自动使用内置脚本。
   修复按歌名点歌 / `search` 报 `play-netease.ps1` 路径不存在的问题。

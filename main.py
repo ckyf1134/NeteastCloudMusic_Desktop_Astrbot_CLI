@@ -92,8 +92,12 @@ _SUBCOMMAND_ALIASES = {
     "resume": "resume",
     "继续": "resume",
     "恢复": "resume",
+    "继续播放": "resume",
+    "恢复播放": "resume",
     "toggle": "toggle",
     "切换": "toggle",
+    "切换播放/暂停": "toggle",
+    "切换播放暂停": "toggle",
     "next": "next",
     "下一首": "next",
     "切歌": "next",
@@ -263,6 +267,7 @@ def _shorten(text: str, limit: int = 900) -> str:
 
 
 _SEARCH_ID_RE = re.compile(r"\bid\s*=\s*(\d+)\s*$")
+_NUMERIC_ID_RE = re.compile(r"[0-9]{1,20}")
 
 
 def _extract_search_candidates(text: str) -> list[tuple[str, str]]:
@@ -437,6 +442,99 @@ class CloudMusicPlugin(Star):
         result = await self._run_cli(["play", target])
         return self._format_orpheus(result, "play", target)
 
+    async def _set_volume(self, volume: float) -> str:
+        if float(volume).is_integer():
+            argument = str(int(volume))
+        else:
+            argument = format(float(volume), "f").rstrip("0").rstrip(".")
+        result = await self._run_cli(["volume", argument])
+        return self._format_orpheus(result, "volume", argument)
+
+    async def _get_status(self) -> str:
+        return self._format_status(await self._run_cli(["status"]))
+
+    async def _transport(self, action: str) -> str:
+        return self._format_transport(await self._run_cli([action]), action)
+
+    async def _start_client(self) -> str:
+        return self._format_start(await self._run_cli(["start"]))
+
+    async def _search_songs(self, keyword: object) -> str:
+        keyword_text = " ".join(str(keyword or "").split())
+        if not keyword_text:
+            return "⚠️ 用法：/music search <关键词>"
+        result = await self._run_cli(["search", keyword_text])
+        return self._format_search(result, keyword_text)
+
+    async def _play_collection(self, subcommand: str, target: object) -> str:
+        name = "歌单" if subcommand == "playlist" else "专辑"
+        target_text = str(target or "").strip()
+        if not target_text:
+            return f"⚠️ 用法：/music {subcommand} <{name}ID>"
+        if not _NUMERIC_ID_RE.fullmatch(target_text):
+            return f"⚠️ {name} ID 必须是纯数字，例如 /music {subcommand} 123456789"
+        result = await self._run_cli([subcommand, target_text])
+        return self._format_orpheus(result, subcommand, target_text)
+
+    async def _seek(self, seconds: object) -> str:
+        argument = str(seconds if seconds is not None else "").strip()
+        if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", argument):
+            return "⚠️ 用法：/music seek <秒数>，例如 30、+10、-10"
+        result = await self._run_cli(["seek", argument])
+        return self._format_orpheus(result, "seek", argument)
+
+    async def _set_play_mode(self, mode: object) -> str:
+        canonical = _MODE_ALIASES.get(str(mode or "").strip().lower())
+        if canonical is None:
+            return (
+                "⚠️ 用法：/music mode <cycle|single|random|order>\n"
+                "cycle=列表循环，single=单曲循环，random=随机播放，order=顺序播放"
+            )
+        result = await self._run_cli(["mode", canonical])
+        return self._format_orpheus(result, "mode", canonical)
+
+    async def _add_next(self, ids: list[str]) -> str:
+        if not ids:
+            return "⚠️ 用法：/music addnext <歌曲ID> [歌曲ID ...]"
+        if not all(_NUMERIC_ID_RE.fullmatch(item) for item in ids):
+            return "⚠️ 歌曲 ID 必须是纯数字（可以一次给多个，用空格隔开）。"
+        result = await self._run_cli(["addnext", *ids])
+        return self._format_orpheus(result, "addnext", " ".join(ids))
+
+    async def _clear_queue(self) -> str:
+        return self._format_orpheus(await self._run_cli(["clear"]), "clear", "")
+
+    async def _run_tool_safely(self, label: str, operation) -> str:
+        try:
+            return await operation()
+        except CloudMusicError as exc:
+            return f"{label}失败：{exc}"
+        except Exception as exc:  # noqa: BLE001 - 工具错误返回给模型，避免整轮执行失败
+            logger.exception("[CloudMusic] LLM %s 工具执行失败", label)
+            return f"{label}失败：插件内部错误（{type(exc).__name__}: {exc}）"
+
+    @staticmethod
+    def _coerce_song_ids(value: object) -> list[str]:
+        if isinstance(value, str):
+            parts = re.split(r"[\s,，、]+", value.strip())
+        elif isinstance(value, (list, tuple, set)):
+            parts = [str(item).strip() for item in value]
+        elif isinstance(value, int) and not isinstance(value, bool):
+            parts = [str(value)]
+        elif isinstance(value, float):
+            parts = [str(int(value)) if value.is_integer() else str(value)]
+        else:
+            parts = []
+        return [part for part in parts if part]
+
+    @staticmethod
+    def _confirm_flag(value: object) -> bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return value.strip().lower() in {"true", "1", "yes", "是", "确认"}
+        return False
+
     @staticmethod
     def _build_song_query(song_name: str = "", artist: str = "") -> str:
         song = " ".join(str(song_name or "").split())
@@ -472,6 +570,7 @@ class CloudMusicPlugin(Star):
             message += (
                 "\n提示：1.0.2 起插件已内置搜索脚本，wheel_script 留空即可；"
                 "如果手动填写了 wheel_script，请检查路径是否正确。"
+                "若环境变量 CLOUDMUSIC_WHEEL 指向旧路径，也请清除它。"
             )
         if "找不到客户端" in message:
             message += (
@@ -674,27 +773,20 @@ class CloudMusicPlugin(Star):
         if subcommand == "status":
             if argument:
                 return "⚠️ 用法：/music status"
-            result = await self._run_cli(["status"])
-            return self._format_status(result)
+            return await self._get_status()
 
         if subcommand in _TRANSPORT_OK:
             if argument:
                 return f"⚠️ /music {subcommand} 不需要参数。"
-            result = await self._run_cli([subcommand])
-            return self._format_transport(result, subcommand)
+            return await self._transport(subcommand)
 
         if subcommand == "start":
             if argument:
                 return "⚠️ /music start 不需要参数。"
-            result = await self._run_cli(["start"])
-            return self._format_start(result)
+            return await self._start_client()
 
         if subcommand == "search":
-            keyword = " ".join(argument.split())
-            if not keyword:
-                return "⚠️ 用法：/music search <关键词>"
-            result = await self._run_cli(["search", keyword])
-            return self._format_search(result, keyword)
+            return await self._search_songs(argument)
 
         if subcommand == "play":
             target = " ".join(argument.split())
@@ -703,20 +795,10 @@ class CloudMusicPlugin(Star):
             return await self._play_target(target)
 
         if subcommand in ("playlist", "album"):
-            name = "歌单" if subcommand == "playlist" else "专辑"
-            target = argument.strip()
-            if not target:
-                return f"⚠️ 用法：/music {subcommand} <{name}ID>"
-            if not target.isdigit():
-                return f"⚠️ {name} ID 必须是纯数字，例如 /music {subcommand} 123456789"
-            result = await self._run_cli([subcommand, target])
-            return self._format_orpheus(result, subcommand, target)
+            return await self._play_collection(subcommand, argument)
 
         if subcommand == "seek":
-            if not re.fullmatch(r"[+-]?\d+(?:\.\d+)?", argument):
-                return "⚠️ 用法：/music seek <秒数>，例如 30、+10、-10"
-            result = await self._run_cli(["seek", argument])
-            return self._format_orpheus(result, "seek", argument)
+            return await self._seek(argument)
 
         if subcommand == "volume":
             if not re.fullmatch(r"\d+(?:\.\d+)?", argument):
@@ -727,33 +809,18 @@ class CloudMusicPlugin(Star):
                 return "⚠️ 用法：/music volume <0-100>"
             if not 0 <= volume <= 100:
                 return "⚠️ 音量必须在 0 到 100 之间。"
-            result = await self._run_cli(["volume", argument])
-            return self._format_orpheus(result, "volume", argument)
+            return await self._set_volume(volume)
 
         if subcommand == "mode":
-            mode = _MODE_ALIASES.get(argument.strip().lower())
-            if mode is None:
-                return (
-                    "⚠️ 用法：/music mode <cycle|single|random|order>\n"
-                    "cycle=列表循环，single=单曲循环，random=随机播放，order=顺序播放"
-                )
-            result = await self._run_cli(["mode", mode])
-            return self._format_orpheus(result, "mode", mode)
+            return await self._set_play_mode(argument)
 
         if subcommand == "addnext":
-            ids = argument.split()
-            if not ids:
-                return "⚠️ 用法：/music addnext <歌曲ID> [歌曲ID ...]"
-            if not all(re.fullmatch(r"\d+", item) for item in ids):
-                return "⚠️ 歌曲 ID 必须是纯数字（可以一次给多个，用空格隔开）。"
-            result = await self._run_cli(["addnext", *ids])
-            return self._format_orpheus(result, "addnext", " ".join(ids))
+            return await self._add_next(argument.split())
 
         if subcommand == "clear":
             if argument:
                 return "⚠️ /music clear 不需要参数。"
-            result = await self._run_cli(["clear"])
-            return self._format_orpheus(result, "clear", "")
+            return await self._clear_queue()
 
         return HELP_TEXT
 
@@ -781,12 +848,16 @@ class CloudMusicPlugin(Star):
         """点歌：用网易云音乐桌面客户端播放用户想听的歌曲。
 
         当用户用自然语言明确表达想听、播放、放一首、来首、点歌等请求时调用。
-        不要用于询问当前播放状态、歌词或歌曲信息。本工具会立即播放歌曲，
-        并替换当前播放队列。调用成功后请用简短自然的语言告诉用户正在播放什么；
-        失败时如实告知错误原因。
+        不要用于询问当前播放状态、歌词或歌曲信息。用户只说“继续播放 / 暂停 /
+        上一首 / 下一首 / 切歌”而没有指定歌曲时，不要调用本工具，应使用
+        netease_control_playback；只想把歌加到待播队列（“下一首播放 / 插队”）时，
+        先用 netease_search_songs 查歌曲 ID 再调用 netease_add_to_queue；
+        歌单或专辑请用 netease_play_playlist / netease_play_album。
+        本工具会立即播放歌曲并替换当前播放队列。调用成功后请用简短自然的语言
+        告诉用户正在播放什么；失败时如实告知错误原因。
 
         Args:
-            song_name(string): 歌曲名或搜索关键词，例如“晴天”；也可以传纯数字的网易云歌曲 ID。不知道歌名时可留空并填写 artist。
+            song_name(string): 歌曲名或搜索关键词，例如“晴天”；也可以传纯数字的网易云歌曲 ID（仅当用户明确给出 ID；歌名本身是纯数字时请同时传 artist，或先搜索出 ID）。不知道歌名时可留空并填写 artist。
             artist(string): 歌手名（可选），例如“周杰伦”。
             index(int): 选择搜索结果的第几条，从 1 开始，默认 1。用户指定“第二首”等时使用。
         """
@@ -798,12 +869,15 @@ class CloudMusicPlugin(Star):
         if not query:
             return "点歌失败：缺少歌曲名或歌手名。"
 
+        if isinstance(index, bool):
+            return "点歌失败：index 必须是大于等于 1 的整数。"
         try:
-            choice = int(index)
-        except (TypeError, ValueError):
+            numeric_index = float(index)
+        except (TypeError, ValueError, OverflowError):
             return "点歌失败：index 必须是大于等于 1 的整数。"
-        if choice < 1:
+        if not numeric_index.is_integer() or numeric_index < 1:
             return "点歌失败：index 必须是大于等于 1 的整数。"
+        choice = int(numeric_index)
 
         try:
             if choice == 1:
@@ -813,7 +887,9 @@ class CloudMusicPlugin(Star):
             candidates = _extract_search_candidates(search_result.stdout)
             if not candidates:
                 formatted = self._format_search(search_result, query)
-                return f"点歌失败：没有找到可播放的搜索结果。\n{formatted}"
+                if formatted.startswith("🔍"):
+                    return f"点歌失败：没有找到可播放的搜索结果。\n{formatted}"
+                return f"点歌失败：{formatted}"
             if choice > len(candidates):
                 return (
                     f"点歌失败：搜索「{query}」只得到 {len(candidates)} 条候选，"
@@ -833,3 +909,257 @@ class CloudMusicPlugin(Star):
         except Exception as exc:  # noqa: BLE001 - 工具错误返回给模型，避免整轮执行失败
             logger.exception("[CloudMusic] LLM 点歌工具执行失败")
             return f"点歌失败：插件内部错误（{type(exc).__name__}: {exc}）"
+
+    @filter.llm_tool(name="netease_set_volume")
+    async def set_volume_tool(
+        self,
+        event: AstrMessageEvent,
+        volume: float | None = None,
+    ) -> str:
+        """调整网易云音乐桌面客户端的应用内音量。
+
+        当用户用自然语言明确要求把音量调成某个数值时调用，例如“音量调到 50%”
+        “把网易云声音设为 30”。仅支持 0 到 100 的绝对值；如果用户只说“调大一点 /
+        调小一点”而没有给出数值，先询问用户想要的具体百分比，不要猜测。
+        调用成功后简短告知用户音量已设置的值；失败时如实说明原因。
+
+        Args:
+            volume(number): 目标音量百分比，0 到 100 的数字，例如 50。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+
+        raw = str(volume).strip().rstrip("%％").strip() if volume is not None else ""
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return "设置音量失败：请提供 0 到 100 的数字，例如 50。"
+        if not 0 <= value <= 100:
+            return "设置音量失败：音量必须在 0 到 100 之间。"
+
+        try:
+            return await self._set_volume(value)
+        except CloudMusicError as exc:
+            return f"设置音量失败：{exc}"
+        except Exception as exc:  # noqa: BLE001 - 工具错误返回给模型，避免整轮执行失败
+            logger.exception("[CloudMusic] LLM 设置音量工具执行失败")
+            return f"设置音量失败：插件内部错误（{type(exc).__name__}: {exc}）"
+
+    @filter.llm_tool(name="netease_get_status")
+    async def get_status_tool(self, event: AstrMessageEvent) -> str:
+        """查询网易云音乐桌面客户端当前播放的歌曲、歌手、专辑、播放状态和进度。
+
+        当用户询问“现在放的是什么歌”“是谁唱的”“音乐暂停了吗”“播放到哪了”等
+        当前播放信息时调用。只查询信息，不改变播放状态。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+        return await self._run_tool_safely("查询播放状态", self._get_status)
+
+    @filter.llm_tool(name="netease_search_songs")
+    async def search_songs_tool(
+        self, event: AstrMessageEvent, keyword: str = ""
+    ) -> str:
+        """搜索网易云音乐歌曲候选，返回编号、歌名、歌手和歌曲 ID（只搜索，不播放）。
+
+        当用户让你找歌、想确认某首歌的歌曲 ID，或点歌前想先看候选列表时调用。
+        已经确定要听哪首歌时可以直接调用 netease_play_song。
+        搜索结果可能包含翻唱或排序不理想，需要时让用户从候选中选择。
+
+        Args:
+            keyword(string): 搜索关键词，例如“周杰伦 晴天”。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+        return await self._run_tool_safely(
+            "搜索歌曲", lambda: self._search_songs(keyword)
+        )
+
+    @filter.llm_tool(name="netease_play_playlist")
+    async def play_playlist_tool(
+        self, event: AstrMessageEvent, playlist_id: str = ""
+    ) -> str:
+        """播放指定数字 ID 的网易云音乐歌单（会替换当前播放队列）。
+
+        当用户明确要求播放某个歌单并提供歌单 ID 时调用。只支持纯数字 ID；
+        用户只给出名称或没有提供 ID 时不要猜测或编造 ID，应说明需要数字歌单 ID。
+        歌单 ID 与专辑 ID 不通用。
+
+        Args:
+            playlist_id(string): 纯数字的网易云歌单 ID。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+        return await self._run_tool_safely(
+            "播放歌单", lambda: self._play_collection("playlist", playlist_id)
+        )
+
+    @filter.llm_tool(name="netease_play_album")
+    async def play_album_tool(
+        self, event: AstrMessageEvent, album_id: str = ""
+    ) -> str:
+        """播放指定数字 ID 的网易云音乐专辑（会替换当前播放队列）。
+
+        当用户明确要求播放某个专辑并提供专辑 ID 时调用。只支持纯数字 ID；
+        用户只给出名称或没有提供 ID 时不要猜测或编造 ID，应说明需要数字专辑 ID。
+        专辑 ID 与歌单 ID 不通用。
+
+        Args:
+            album_id(string): 纯数字的网易云专辑 ID。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+        return await self._run_tool_safely(
+            "播放专辑", lambda: self._play_collection("album", album_id)
+        )
+
+    @filter.llm_tool(name="netease_control_playback")
+    async def control_playback_tool(
+        self, event: AstrMessageEvent, action: str = ""
+    ) -> str:
+        """控制网易云音乐的播放状态：暂停、继续播放、切换播放/暂停、下一首、上一首。
+
+        当用户要求暂停音乐、继续播放、切到下一首或上一首、切换播放暂停时调用。
+        不要用于播放指定歌曲、调节音量或跳转进度；那些操作有各自的工具。
+        resume 只用于继续播放当前暂停的歌曲，不是点新歌；next 是切到下一首，
+        不是把某首歌加入“下一首播放”（后者用 netease_add_to_queue）。
+
+        Args:
+            action(string): 操作名称，只能是 pause（暂停）、resume（继续播放）、toggle（切换播放/暂停）、next（下一首）或 prev（上一首）。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+
+        raw_action = str(action or "").strip().lower()
+        canonical = _SUBCOMMAND_ALIASES.get(raw_action, raw_action)
+        if canonical not in _TRANSPORT_OK:
+            return (
+                "控制播放失败：action 必须是 pause、resume、toggle、next、prev 之一；"
+                "要播放新歌请用 netease_play_song。"
+            )
+        return await self._run_tool_safely(
+            "控制播放", lambda: self._transport(canonical)
+        )
+
+    @filter.llm_tool(name="netease_seek")
+    async def seek_tool(
+        self, event: AstrMessageEvent, seconds: str = ""
+    ) -> str:
+        """跳转网易云音乐的播放进度。
+
+        当用户要求跳到某个时间点，或快进、后退若干秒时调用。
+        只接受秒数（不支持 mm:ss）；用户没有给出明确秒数时先询问，不要猜测。
+        快进/后退必须带 +/- 号；调用成功只代表已发送跳转指令，不能确认客户端一定生效。
+
+        Args:
+            seconds(string): 目标位置。绝对秒数如 "90"；相对秒数需带符号，如 "+10" 表示快进 10 秒、"-10" 表示后退 10 秒。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+        return await self._run_tool_safely(
+            "跳转进度", lambda: self._seek(seconds)
+        )
+
+    @filter.llm_tool(name="netease_set_play_mode")
+    async def set_play_mode_tool(
+        self, event: AstrMessageEvent, mode: str = ""
+    ) -> str:
+        """设置网易云音乐的播放模式。
+
+        当用户要求切换列表循环、单曲循环、随机播放或顺序播放时调用。
+        只设置后续播放模式，不会立即点歌或切歌；用户说“随机放一首 / 随便来首歌”
+        时应使用 netease_play_song。
+
+        Args:
+            mode(string): cycle（列表循环）、single（单曲循环）、random（随机播放）或 order（顺序播放）。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+        return await self._run_tool_safely(
+            "切换播放模式", lambda: self._set_play_mode(mode)
+        )
+
+    @filter.llm_tool(name="netease_add_to_queue")
+    async def add_to_queue_tool(
+        self,
+        event: AstrMessageEvent,
+        song_ids: list[str] | str | None = None,
+    ) -> str:
+        """把一首或多首歌曲添加到“下一首播放”队列（不会立即切歌，也不会替换当前播放队列）。
+
+        当用户明确要求把歌曲加到下一首播放时调用。需要先得到数字歌曲 ID；
+        如果用户只说了歌名，可以先用 netease_search_songs 搜索出歌曲 ID。
+        如果用户只说“下一首 / 切歌 / 跳过”，不要用本工具，用 netease_control_playback(action="next")。
+        不要直接把歌名当歌曲 ID 传入。
+
+        Args:
+            song_ids(array[string]): 一个或多个纯数字的网易云歌曲 ID，例如 ["186016"]。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+
+        ids = self._coerce_song_ids(song_ids)
+        if not ids:
+            return "添加到下一首失败：请提供至少一个纯数字歌曲 ID。"
+        if not all(_NUMERIC_ID_RE.fullmatch(item) for item in ids):
+            return "添加到下一首失败：歌曲 ID 必须是纯数字；请先用 netease_search_songs 搜索歌曲 ID，不要传歌名。"
+        return await self._run_tool_safely(
+            "添加到下一首", lambda: self._add_next(ids)
+        )
+
+    @filter.llm_tool(name="netease_clear_queue")
+    async def clear_queue_tool(
+        self, event: AstrMessageEvent, confirm: bool = False
+    ) -> str:
+        """清空网易云音乐当前的播放队列（破坏性操作）。
+
+        ⚠️ 会移除当前播放队列中的待播歌曲，不是停止播放、暂停或切歌的替代品，
+        也不会删除歌单、收藏或下载。仅当用户明确要求清空“播放队列 / 待播列表”时调用；
+        如果用户说“清空歌单 / 清空列表 / 删除歌单”，先确认他指的不是歌单。
+        首次调用必须省略 confirm 或传 false：工具只返回确认提示，不会清空队列；
+        必须把提示转告用户并在用户明确同意后，才可再次调用并传 confirm=true。
+        不确定用户是否已确认时不要传 confirm=true。
+
+        Args:
+            confirm(boolean): 用户是否已明确确认要清空播放队列；默认 false，只返回确认提示、不执行清空。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+        if not self._confirm_flag(confirm):
+            return (
+                "⚠️ 尚未清空播放队列：这是破坏性操作，会移除当前播放队列中的待播歌曲。"
+                "请先向用户说明并询问是否确认清空；只有用户明确同意后，"
+                "才可再次调用本工具并传 confirm=true。"
+            )
+        return await self._run_tool_safely("清空播放队列", self._clear_queue)
+
+    @filter.llm_tool(name="netease_start_client")
+    async def start_client_tool(self, event: AstrMessageEvent) -> str:
+        """启动网易云音乐 Windows 桌面客户端。
+
+        当用户要求打开或启动网易云音乐、且客户端可能尚未运行时调用；
+        如果客户端已经在运行，CLI 会提示正在运行。本工具只负责启动客户端，
+        不会开始播放歌曲；启动后用户想听歌，再调用 netease_play_song。
+        """
+        permission_error = self._permission_error(event)
+        if permission_error:
+            return permission_error
+        return await self._run_tool_safely("启动网易云客户端", self._start_client)
+
+    @filter.llm_tool(name="netease_music_help")
+    async def music_help_tool(self, event: AstrMessageEvent) -> str:
+        """查看网易云桌面音乐控制插件支持的全部操作的说明。
+
+        当用户询问这个音乐插件有哪些功能或指令怎么用时调用。
+        """
+        return HELP_TEXT
